@@ -14,24 +14,8 @@ const E0 = 836694.05; // False Easting
 
 /**
  * Convert WGS84 Latitude and Longitude to HK1980 Grid Coordinates
- * Approximation suitable for general mapping purposes within HK.
  */
 export const wgs84ToHK80 = (lat: number, lng: number): { northing: number; easting: number } => {
-  // 1. Convert WGS84 to HK80 Datum (Geographic)
-  // Simple translation parameters (dX, dY, dZ) typically used for HK:
-  // This is a simplified Helmert transformation or simple offset. 
-  // For standard web app accuracy (~5-10m), we can often treat WGS84 ~ HK80 geographic 
-  // or use a standard shift. 
-  // A commonly used shift for HK80 from WGS84:
-  // Lat_HK80 = Lat_WGS84 - 5.5 seconds approx
-  // Lon_HK80 = Lon_WGS84 + 8.8 seconds approx
-  // However, rigorous transformation requires 7-parameter transform.
-  // Below is the implementation of the Projection formula assuming the input is effectively 
-  // compatible (or using standard conversion parameters if high precision needed).
-  // Given consumer GPS error (5-10m), passing WGS84 directly to the projection formula 
-  // often yields results within acceptable bounds, but let's apply a standard datum shift 
-  // for better alignment with government maps.
-  
   // Standard offset values (approximate) to shift WGS84 to HK80 Geographic
   const latRad = (lat - 0.0015277778) * (Math.PI / 180); // shift ~5.5s South
   const lngRad = (lng + 0.0024444444) * (Math.PI / 180); // shift ~8.8s East
@@ -43,6 +27,7 @@ export const wgs84ToHK80 = (lat: number, lng: number): { northing: number; easti
   const t = Math.tan(latRad);
   const t2 = t * t;
   const t4 = t2 * t2;
+  const t6 = t4 * t2;
   
   const deltaLambda = lngRad - lambda0Rad;
   const deltaLambda2 = deltaLambda * deltaLambda;
@@ -51,16 +36,12 @@ export const wgs84ToHK80 = (lat: number, lng: number): { northing: number; easti
   const deltaLambda5 = deltaLambda4 * deltaLambda;
 
   // Meridian Arc Length (M)
-  // Using expanded series for Meridian Distance
   const A0 = 1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 * e2 * e2 / 256;
   const A2 = 3 / 8 * (e2 + e2 * e2 / 4 + 15 * e2 * e2 * e2 / 128);
   const A4 = 15 / 256 * (e2 * e2 + 3 * e2 * e2 * e2 / 4);
   const A6 = 35 * e2 * e2 * e2 / 3072;
 
   const M = a * (A0 * latRad - A2 * Math.sin(2 * latRad) + A4 * Math.sin(4 * latRad) - A6 * Math.sin(6 * latRad));
-  
-  // Calculate M0 (Meridian distance from equator to origin)
-  // M0 is constant for the projection
   const M0 = a * (A0 * phi0Rad - A2 * Math.sin(2 * phi0Rad) + A4 * Math.sin(4 * phi0Rad) - A6 * Math.sin(6 * phi0Rad));
 
   // Easting
@@ -80,5 +61,70 @@ export const wgs84ToHK80 = (lat: number, lng: number): { northing: number; easti
   return {
     northing: parseFloat(northing.toFixed(3)),
     easting: parseFloat(easting.toFixed(3))
+  };
+};
+
+/**
+ * Convert HK1980 Grid Coordinates to WGS84 Latitude and Longitude
+ */
+export const hk80ToWGS84 = (northing: number, easting: number): { latitude: number; longitude: number } => {
+  const NPrime = northing - N0;
+  const EPrime = easting - E0;
+
+  // Calculate Footprint Latitude (phi_prime)
+  const M_prime = NPrime / m0; // Meridian distance from origin
+
+  // Coefficients for footprint latitude
+  const A0 = 1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 * e2 * e2 / 256;
+  const e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+  
+  const mu = M_prime / (a * A0); // Rectifying latitude
+  
+  // M0 term needs to be added to M_prime? 
+  // Wait, M = M0 + (N - N0)/m0. 
+  // Let's calculate M properly first.
+  const A2 = 3 / 8 * (e2 + e2 * e2 / 4 + 15 * e2 * e2 * e2 / 128);
+  const A4 = 15 / 256 * (e2 * e2 + 3 * e2 * e2 * e2 / 4);
+  const A6 = 35 * e2 * e2 * e2 / 3072;
+  const M0 = a * (A0 * phi0Rad - A2 * Math.sin(2 * phi0Rad) + A4 * Math.sin(4 * phi0Rad) - A6 * Math.sin(6 * phi0Rad));
+  
+  const M_actual = M0 + (northing - N0) / m0;
+  const mu_actual = M_actual / (a * A0);
+
+  const phi1 = mu_actual + (3 * e1 / 2 - 27 * e1 * e1 * e1 / 32) * Math.sin(2 * mu_actual)
+               + (21 * e1 * e1 / 16 - 55 * e1 * e1 * e1 * e1 / 32) * Math.sin(4 * mu_actual)
+               + (151 * e1 * e1 * e1 / 96) * Math.sin(6 * mu_actual)
+               + (1097 * e1 * e1 * e1 * e1 / 512) * Math.sin(8 * mu_actual);
+
+  const t1 = Math.tan(phi1);
+  const t12 = t1 * t1;
+  const n1 = a / Math.sqrt(1 - e2 * Math.sin(phi1) * Math.sin(phi1));
+  const r1 = a * (1 - e2) / Math.pow(1 - e2 * Math.sin(phi1) * Math.sin(phi1), 1.5);
+  const D = EPrime / (n1 * m0);
+  
+  // Calculate Latitude
+  const latTerm1 = (n1 * t1 / r1) * (D * D / 2);
+  const latTerm2 = (n1 * t1 / r1) * (D * D * D * D / 24) * (5 + 3 * t12 + 10 * (n1 / r1) * (n1 / r1) - 4 * (n1 / r1) * (n1 / r1) - 9 * ePrime2);
+  const latRad = phi1 - latTerm1 + latTerm2; // Approximation
+  
+  // Calculate Longitude
+  const lonTerm1 = D;
+  const lonTerm2 = (D * D * D / 6) * (1 + 2 * t12 + ePrime2);
+  const lonTerm3 = (D * D * D * D * D / 120) * (5 + 28 * t12 + 24 * t12 * t12 + 6 * ePrime2 + 8 * ePrime2 * t12);
+  const lonRad = lambda0Rad + (lonTerm1 - lonTerm2 + lonTerm3) / Math.cos(phi1);
+
+  // Convert to Degrees (HK80)
+  let latHK80 = latRad * (180 / Math.PI);
+  let lonHK80 = lonRad * (180 / Math.PI);
+
+  // Shift back to WGS84
+  // Lat_WGS84 = Lat_HK80 + 5.5s
+  // Lon_WGS84 = Lon_HK80 - 8.8s
+  const latWGS84 = latHK80 + 0.0015277778;
+  const lonWGS84 = lonHK80 - 0.0024444444;
+
+  return {
+      latitude: latWGS84,
+      longitude: lonWGS84
   };
 };

@@ -2,13 +2,25 @@ import ExifReader from 'exifreader';
 import { GPSCoordinates } from '../types';
 import { wgs84ToHK80 } from './coordinateService';
 
-export const extractGPSFromImage = async (file: File): Promise<GPSCoordinates | null> => {
+export const extractPhotoMetadata = async (file: File): Promise<{ coordinates: GPSCoordinates | null, timestamp: string | null }> => {
   try {
     const tags = await ExifReader.load(file);
     
+    // --- Extract Timestamp ---
+    let timestamp: string | null = null;
+    // Common EXIF date tags. Format is usually "YYYY:MM:DD HH:MM:SS" which is string-sortable.
+    if (tags['DateTimeOriginal'] && tags['DateTimeOriginal'].description) {
+      timestamp = tags['DateTimeOriginal'].description;
+    } else if (tags['DateTime'] && tags['DateTime'].description) {
+      timestamp = tags['DateTime'].description;
+    } else if (tags['CreateDate'] && tags['CreateDate'].description) {
+      timestamp = tags['CreateDate'].description;
+    }
+
+    // --- Extract GPS ---
     // Check if GPS tags exist
     if (!tags['GPSLatitude'] || !tags['GPSLongitude']) {
-      return null;
+      return { coordinates: null, timestamp };
     }
 
     const latData = tags['GPSLatitude'].description;
@@ -16,12 +28,12 @@ export const extractGPSFromImage = async (file: File): Promise<GPSCoordinates | 
     const lonData = tags['GPSLongitude'].description;
     const lonRef = tags['GPSLongitudeRef']?.value?.[0] || 'E';
 
-    if (!latData || !lonData) return null;
+    if (!latData || !lonData) return { coordinates: null, timestamp };
 
     const latCalc = convertDMSToDD(tags['GPSLatitude'].value as number[][], latRef as string);
     const lonCalc = convertDMSToDD(tags['GPSLongitude'].value as number[][], lonRef as string);
 
-    if (isNaN(latCalc) || isNaN(lonCalc)) return null;
+    if (isNaN(latCalc) || isNaN(lonCalc)) return { coordinates: null, timestamp };
 
     // Calculate HK1980 Grid Coordinates
     const hk80 = wgs84ToHK80(latCalc, lonCalc);
@@ -72,22 +84,21 @@ export const extractGPSFromImage = async (file: File): Promise<GPSCoordinates | 
     if (heading !== undefined) {
         heading = heading % 360;
         if (heading < 0) heading += 360;
-        
-        // Optional: Handle Magnetic Reference 'M'
-        // If Ref is 'M', we could subtract ~3 degrees for HK to get True North.
-        // For now, we return the raw value as 'M' is often used interchangeably on phones.
     }
 
     return {
-      latitude: latCalc,
-      longitude: lonCalc,
-      heading: heading,
-      hk80: hk80
+      coordinates: {
+        latitude: latCalc,
+        longitude: lonCalc,
+        heading: heading,
+        hk80: hk80
+      },
+      timestamp
     };
 
   } catch (error) {
     console.error("Error reading EXIF data:", error);
-    return null;
+    return { coordinates: null, timestamp: null };
   }
 };
 

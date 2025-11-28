@@ -1,13 +1,81 @@
 import { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell, WidthType, AlignmentType, VerticalAlign, PageBreak, ImageRun as DocImageRun, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType } from 'docx';
-import FileSaver from 'file-saver';
+// @ts-ignore
+import saveAs from 'file-saver';
+
+// @ts-ignore
 import PizZip from 'pizzip';
+
 import { PhotoData, MapBounds, MarkerLayout } from '../types';
+
+// Helper: Compress Image to ~1MB limit (Max 1920px, JPEG 0.7)
+const compressImage = async (file: File | Blob): Promise<Blob> => {
+    try {
+        const TARGET_SIZE = 1024 * 1024; // 1MB
+        // If it's already small enough and is a JPEG, return as is
+        if (file.size <= TARGET_SIZE && (file.type === 'image/jpeg' || file.type === 'image/jpg')) {
+             return file;
+        }
+        
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            
+            img.onload = () => {
+                URL.revokeObjectURL(url);
+                
+                let width = img.width;
+                let height = img.height;
+                const MAX_DIM = 1920; 
+                
+                // Resize if too large
+                if (width > MAX_DIM || height > MAX_DIM) {
+                    const aspect = width / height;
+                    if (width > height) {
+                        width = MAX_DIM;
+                        height = width / aspect;
+                    } else {
+                        height = MAX_DIM;
+                        width = height * aspect;
+                    }
+                }
+                
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                if(!ctx) {
+                    resolve(file); // Fallback to original if context fails
+                    return;
+                }
+                
+                ctx.drawImage(img, 0, 0, width, height);
+                
+                // 0.7 quality usually results in good looking images under 1MB for this resolution
+                canvas.toBlob(blob => {
+                    if (blob) resolve(blob);
+                    else resolve(file);
+                }, 'image/jpeg', 0.7);
+            };
+            
+            img.onerror = () => {
+                URL.revokeObjectURL(url);
+                resolve(file); // Fallback
+            };
+            
+            img.src = url;
+        });
+    } catch (e) {
+        console.warn("Compression error, using original", e);
+        return file;
+    }
+};
 
 // --- STANDARD DOC EXPORT ---
 
 export const generateWordFromTemplate = async (
   templateBuffer: ArrayBuffer, 
-  photos: PhotoData[]
+  photos: PhotoData[],
+  fileName: string = "GeoPhoto_Mapped.docx"
 ) => {
   try {
     const zip = new PizZip(templateBuffer);
@@ -54,7 +122,9 @@ export const generateWordFromTemplate = async (
        }
     }
 
+    // Use passed photos array which preserves user order (including reference photos)
     const activePhotos = photos.filter(p => !p.isDeleted);
+    
     const slotsPerPage = placeholderParagraphs.length;
     const totalPhotos = activePhotos.length;
     const totalPages = Math.ceil(totalPhotos / slotsPerPage);
@@ -131,7 +201,8 @@ export const generateWordFromTemplate = async (
     }
     if (typesChanged) zip.file("[Content_Types].xml", contentTypesXml);
 
-    const sortedPhotos = [...activePhotos].sort((a, b) => (a.sequenceNumber || 0) - (b.sequenceNumber || 0));
+    // IMPORTANT: Do NOT sort by sequenceNumber here, rely on list order to handle interleaved reference photos
+    const sortedPhotos = [...activePhotos];
 
     for (let i = 0; i < allNewPlaceholders.length; i++) {
         const p = allNewPlaceholders[i];
@@ -178,9 +249,12 @@ export const generateWordFromTemplate = async (
         if (i < sortedPhotos.length) {
             const photo = sortedPhotos[i];
             const rId = `rId${++maxId}`;
-            const imgFileName = `media/image_${photo.id}.png`; 
+            const imgFileName = `media/image_${photo.id}.jpg`; // Use jpg for compressed
             
-            const imgData = await photo.file.arrayBuffer();
+            // COMPRESS IMAGE
+            const compressedBlob = await compressImage(photo.file);
+            const imgData = await compressedBlob.arrayBuffer();
+            
             zip.file(`word/${imgFileName}`, imgData);
 
             const newRel = relsDoc.createElement("Relationship");
@@ -213,7 +287,8 @@ export const generateWordFromTemplate = async (
 
             let heightPx = widthPx;
             try {
-                const bitmap = await createImageBitmap(photo.file);
+                // Use createImageBitmap to get dimensions of the COMPRESSED image
+                const bitmap = await createImageBitmap(compressedBlob);
                 const aspect = bitmap.height / bitmap.width;
                 heightPx = widthPx * aspect;
 
@@ -309,8 +384,7 @@ export const generateWordFromTemplate = async (
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     });
 
-    const save = (FileSaver as any).saveAs || FileSaver;
-    save(out, "GeoPhoto_Mapped.docx");
+    saveAs(out, fileName);
 
   } catch (error) {
     console.error("Template generation error:", error);
@@ -318,13 +392,13 @@ export const generateWordFromTemplate = async (
   }
 };
 
-export const generateWordDocument = async (photos: PhotoData[]) => {
+export const generateWordDocument = async (
+    photos: PhotoData[],
+    fileName: string = "Photo_Journal.docx"
+) => {
   const activePhotos = photos.filter(p => !p.isDeleted);
-  const sortedPhotos = [...activePhotos].sort((a, b) => {
-    const seqA = a.sequenceNumber ?? Number.MAX_SAFE_INTEGER;
-    const seqB = b.sequenceNumber ?? Number.MAX_SAFE_INTEGER;
-    return seqA - seqB;
-  });
+  // Do NOT sort by sequenceNumber, keep list order for reference photos
+  const sortedPhotos = [...activePhotos];
 
   const MAX_WIDTH_PX = 491;
   const MAX_HEIGHT_PX = 378;
@@ -339,12 +413,16 @@ export const generateWordDocument = async (photos: PhotoData[]) => {
       const pagePhotos = sortedPhotos.slice(i, i + 2);
       
       for (const photo of pagePhotos) {
-          const buffer = await photo.file.arrayBuffer();
+          // COMPRESS IMAGE
+          const compressedBlob = await compressImage(photo.file);
+          const buffer = await compressedBlob.arrayBuffer();
+          
           let width = MAX_WIDTH_PX;
           let height = MAX_HEIGHT_PX;
 
           try {
-             const bitmap = await createImageBitmap(photo.file);
+             // Get dim from compressed blob
+             const bitmap = await createImageBitmap(compressedBlob);
              const aspect = bitmap.width / bitmap.height;
              const heightAtMaxWidth = MAX_WIDTH_PX / aspect;
              
@@ -400,8 +478,7 @@ export const generateWordDocument = async (photos: PhotoData[]) => {
   });
 
   const blob = await Packer.toBlob(doc);
-  const save = (FileSaver as any).saveAs || FileSaver;
-  save(blob, "Photo_Journal.docx");
+  saveAs(blob, fileName);
 };
 
 // --- MAP OVERLAY GENERATION LOGIC ---
@@ -454,7 +531,7 @@ const isColliding = (cLabel: LabelItem, cAnchor: Point, existingItems: PlacedIte
 
 // --- CANVAS HELPER FOR FULL MARKER IMAGE GENERATION ---
 
-const createFullMarkerPng = async (len: number, angle: number, number: number, showCircle: boolean): Promise<ImageResult> => {
+const createFullMarkerPng = async (len: number, angle: number, number: number, showCircle: boolean, color: string = '#3B82F6'): Promise<ImageResult> => {
     // Geometry Constants
     const headLen = 18;
     const headWidth = 24;
@@ -523,7 +600,7 @@ const createFullMarkerPng = async (len: number, angle: number, number: number, s
     // Draw (Same Logic as before, local coords)
     // Arrow Head
     ctx.beginPath();
-    ctx.fillStyle = '#3B82F6';
+    ctx.fillStyle = color;
     ctx.moveTo(0, 0);
     ctx.lineTo(-headWidth/2, headLen);
     ctx.lineTo(headWidth/2, headLen);
@@ -532,7 +609,7 @@ const createFullMarkerPng = async (len: number, angle: number, number: number, s
 
     // Line
     ctx.beginPath();
-    ctx.strokeStyle = '#3B82F6';
+    ctx.strokeStyle = color;
     ctx.lineWidth = 3;
     ctx.moveTo(0, headLen);
     ctx.lineTo(0, headLen + len);
@@ -542,7 +619,7 @@ const createFullMarkerPng = async (len: number, angle: number, number: number, s
     if (showCircle) {
         ctx.beginPath();
         ctx.arc(0, circleCenterY, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = '#3B82F6';
+        ctx.strokeStyle = color;
         ctx.lineWidth = 3;
         ctx.stroke();
     }
@@ -558,7 +635,7 @@ const createFullMarkerPng = async (len: number, angle: number, number: number, s
     // So position is (rCircleCenter.x, rCircleCenter.y) in the translated space.
     
     ctx.font = 'bold 24px Arial';
-    ctx.fillStyle = '#3B82F6';
+    ctx.fillStyle = color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(number.toString(), rCircleCenter.x, rCircleCenter.y);
@@ -651,7 +728,8 @@ export const generateMapOverlayDoc = async (
     orientation: 'portrait' | 'landscape',
     mapImage: Blob | null = null,
     markerLayout?: MarkerLayout,
-    showCircle: boolean = true
+    showCircle: boolean = true,
+    markerColor: string = '#3B82F6'
 ) => {
     // 1. Page Calculation
     const A4_W_MM = 210; const A4_H_MM = 297;
@@ -678,6 +756,8 @@ export const generateMapOverlayDoc = async (
     };
 
     // 2. Layout & Collision
+    // Ensure we only process photos that have coordinates.
+    // NOTE: Photos passed here should already be filtered (no deleted, no references) by caller.
     const sortedPhotos = [...photos].sort((a, b) => (a.sequenceNumber || 0) - (b.sequenceNumber || 0));
     const headLen = 18; 
     const radius = 20; 
@@ -852,7 +932,7 @@ export const generateMapOverlayDoc = async (
     // --- LAYER 2+: MARKER IMAGES ---
     for (const m of markers) {
         // Create One Full Image for the marker (Layer)
-        const result = await createFullMarkerPng(m.len, m.angle, m.num, showCircle);
+        const result = await createFullMarkerPng(m.len, m.angle, m.num, showCircle, markerColor);
         const markerRelId = `rId${++maxId}`;
         const markerFileName = `media/marker_${m.id}.png`;
         zip.file(`word/${markerFileName}`, await result.blob.arrayBuffer());
@@ -898,7 +978,6 @@ export const generateMapOverlayDoc = async (
     }
 
     const finalBlob = zip.generate({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
-    const save = (FileSaver as any).saveAs || FileSaver;
     const filename = `Photo direction ${format} ${orientation === 'portrait' ? 'Portrait' : 'Landscape'} Doc.docx`;
-    save(finalBlob, filename);
+    saveAs(finalBlob, filename);
 };

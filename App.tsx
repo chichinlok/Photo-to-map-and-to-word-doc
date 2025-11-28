@@ -13,18 +13,29 @@ function App() {
   
   // Selection State
   const [isSelectionMode, setIsSelectionMode] = useState(false);
-  const [pendingExportConfig, setPendingExportConfig] = useState<{ format: 'A4' | 'A3', orientation: 'portrait' | 'landscape' } | null>(null);
+  const [pendingExportConfig, setPendingExportConfig] = useState<{ 
+    format: 'A4' | 'A3', 
+    orientation: 'portrait' | 'landscape',
+    markersOnly?: boolean
+  } | null>(null);
+  
+  // Imported Map State
+  const [importedMapBlob, setImportedMapBlob] = useState<Blob | null>(null);
+  const [importedMapBounds, setImportedMapBounds] = useState<MapBounds | null>(null);
 
-  // Circle Visibility State
+  // Visual Settings State
   const [showCircle, setShowCircle] = useState(true);
+  const [markerColor, setMarkerColor] = useState<string>('#3b82f6'); // Default Blue
 
   // Ref to the map container DOM element for screenshotting
   const mapContainerRef = useRef<HTMLDivElement>(null);
 
   // Listen for selection init from Sidebar
   useEffect(() => {
-    const handleInitSelection = (e: Event) => {
+    const handleInitSelection = async (e: Event) => {
         const detail = (e as CustomEvent).detail;
+        
+        // Always enter selection mode for "Extract Map CapScreen" buttons
         setPendingExportConfig(detail);
         setIsSelectionMode(true);
     };
@@ -36,16 +47,72 @@ function App() {
       setIsSelectionMode(false);
       
       if (pendingExportConfig) {
-          const activePhotos = photos.filter(p => !p.isDeleted);
+          // Exclude deleted AND reference photos from map overlay
+          const activePhotos = photos.filter(p => !p.isDeleted && !p.isReference);
           try {
+              let imageToUse: Blob | null = blob; // Default to screen capture
+              let boundsToUse: MapBounds = bounds; // Default to selection bounds
+              let layoutToUse: MarkerLayout | undefined = layout; // Default to screen layout
+
+              // If we have an imported map, CROP it to the selection bounds
+              if (importedMapBlob && importedMapBounds) {
+                  const img = await new Promise<HTMLImageElement>((resolve) => { 
+                      const i = new Image(); 
+                      i.onload = () => resolve(i); 
+                      i.src = URL.createObjectURL(importedMapBlob); 
+                  });
+
+                  // Calculate geometry
+                  const mapLatSpan = importedMapBounds.north - importedMapBounds.south;
+                  const mapLonSpan = importedMapBounds.east - importedMapBounds.west;
+
+                  // Selection relative to Imported Map
+                  // WGS84: West is smaller, East is larger.
+                  // Image X: 0 is West, Width is East.
+                  const x = ((bounds.west - importedMapBounds.west) / mapLonSpan) * img.width;
+                  const w = ((bounds.east - bounds.west) / mapLonSpan) * img.width;
+
+                  // WGS84: South is smaller, North is larger.
+                  // Image Y: 0 is North (Max Lat), Height is South (Min Lat).
+                  // So Y starts at (MapNorth - SelectionNorth)
+                  const y = ((importedMapBounds.north - bounds.north) / mapLatSpan) * img.height;
+                  const h = ((bounds.north - bounds.south) / mapLatSpan) * img.height;
+
+                  // Create Crop Canvas
+                  const canvas = document.createElement('canvas');
+                  canvas.width = w; 
+                  canvas.height = h;
+                  const ctx = canvas.getContext('2d');
+                  
+                  if (ctx) {
+                      // Draw only the selected slice
+                      ctx.drawImage(img, x, y, w, h, 0, 0, w, h);
+                      
+                      const croppedBlob = await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/png'));
+                      if (croppedBlob) {
+                          imageToUse = croppedBlob;
+                      }
+                  }
+
+                  // Use the selection bounds for the new document geography
+                  boundsToUse = bounds; 
+                  // Force recalculation of marker positions based on the new cropped aspect ratio
+                  layoutToUse = undefined; 
+              } else if (pendingExportConfig.markersOnly) {
+                   // If no imported map but "Markers Only" selected
+                   // We want a transparent background (null image)
+                   imageToUse = null;
+              }
+
               await generateMapOverlayDoc(
                   activePhotos, 
-                  bounds, 
+                  boundsToUse, 
                   pendingExportConfig.format, 
                   pendingExportConfig.orientation, 
-                  blob,
-                  layout,
-                  showCircle
+                  imageToUse, 
+                  layoutToUse,
+                  showCircle,
+                  markerColor
               );
           } catch (error) {
               console.error("Export Error", error);
@@ -53,6 +120,15 @@ function App() {
           }
       }
       setPendingExportConfig(null);
+  };
+
+  const handleImportedMapChange = (blob: Blob | null, bounds?: MapBounds) => {
+      setImportedMapBlob(blob);
+      if (bounds) {
+          setImportedMapBounds(bounds);
+      } else {
+          setImportedMapBounds(null);
+      }
   };
 
   return (
@@ -82,6 +158,7 @@ function App() {
           onSelectPhoto={setSelectedPhotoId}
           mapBounds={mapBounds}
           mapContainerRef={mapContainerRef}
+          onImportedMapChange={handleImportedMapChange}
         />
       </div>
 
@@ -102,6 +179,8 @@ function App() {
           onSelectionComplete={handleSelectionComplete}
           showCircle={showCircle}
           onToggleCircle={() => setShowCircle(!showCircle)}
+          markerColor={markerColor}
+          onColorChange={setMarkerColor}
         />
         
         {/* Helper overlay if no photos */}

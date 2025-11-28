@@ -15,6 +15,7 @@ export interface PhotoData {
   name: string;
   originalName?: string;
   isDeleted?: boolean;
+  isReference?: boolean;
   sequenceNumber?: number;
   coordinates: GPSCoordinates | null;
   timestamp?: string;

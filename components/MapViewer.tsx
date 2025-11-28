@@ -2,7 +2,7 @@ import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { PhotoData, MapBounds, MarkerLayout } from '../types';
-import { LucideMapPin, LucideNavigation, LucideLocateFixed, LucideExternalLink, LucideCircle, LucideCircleOff } from 'lucide-react';
+import { LucideMapPin, LucideNavigation, LucideLocateFixed, LucideExternalLink, LucideCircle, LucideCircleOff, LucidePalette } from 'lucide-react';
 // @ts-ignore
 import html2canvas from 'html2canvas';
 
@@ -28,8 +28,8 @@ const MapController: React.FC<{
 };
 
 // Function to create a custom HTML icon with arrow and circle connected by a line
-const createDirectionalIcon = (number: number, isSelected: boolean, heading: number | null, lineLength: number, showCircle: boolean) => {
-  const color = isSelected ? '#ef4444' : '#3b82f6'; // Red if selected, Blue otherwise
+const createDirectionalIcon = (number: number, isSelected: boolean, heading: number | null, lineLength: number, showCircle: boolean, customColor: string) => {
+  const color = isSelected ? '#ef4444' : customColor; // Red if selected, customColor otherwise
   const rotation = heading ?? 0;
 
   // Geometry Settings
@@ -228,7 +228,8 @@ const MarkerLayer: React.FC<{
   onSelectPhoto: (id: string) => void;
   onLayoutChange?: (layout: MarkerLayout) => void;
   showCircle?: boolean;
-}> = ({ photos, selectedPhotoId, onSelectPhoto, onLayoutChange, showCircle = true }) => {
+  markerColor: string;
+}> = ({ photos, selectedPhotoId, onSelectPhoto, onLayoutChange, showCircle = true, markerColor }) => {
   const map = useMap();
   const [layout, setLayout] = useState<MarkerLayout>({});
 
@@ -343,7 +344,7 @@ const MarkerLayer: React.FC<{
           <Marker 
             key={photo.id}
             position={[photo.coordinates.latitude, photo.coordinates.longitude]}
-            icon={createDirectionalIcon(labelNumber, isSelected, angle, len, showCircle)}
+            icon={createDirectionalIcon(labelNumber, isSelected, angle, len, showCircle, markerColor)}
             eventHandlers={{
               click: () => onSelectPhoto(photo.id),
             }}
@@ -480,9 +481,9 @@ const SelectionOverlay: React.FC<{
       // Capture full map
       const fullCanvas = await html2canvas(containerRef.current, {
         useCORS: true,
-        allowTaint: true,
-        backgroundColor: null,
-        ignoreElements: (el) => el.classList.contains('leaflet-control-container')
+        allowTaint: false,
+        backgroundColor: '#ffffff', // FORCE WHITE BACKGROUND instead of transparent
+        ignoreElements: (el: Element) => el.classList.contains('leaflet-control-container')
       });
       
       containerRef.current.classList.remove('hide-markers');
@@ -550,183 +551,144 @@ interface MapViewerProps {
   onSelectionComplete?: (bounds: MapBounds, blob: Blob, layout: MarkerLayout) => void;
   showCircle?: boolean;
   onToggleCircle?: () => void;
+  markerColor?: string;
+  onColorChange?: (color: string) => void;
 }
 
 const MapViewer: React.FC<MapViewerProps> = ({ 
   photos, 
   selectedPhotoId, 
   onSelectPhoto, 
-  onBoundsChange, 
+  onBoundsChange,
   containerRef,
   isSelectionMode = false,
   onSelectionComplete,
   showCircle = true,
-  onToggleCircle
+  onToggleCircle,
+  markerColor = '#3B82F6',
+  onColorChange
 }) => {
-  const [mapCenter, setMapCenter] = useState<[number, number]>([22.3193, 114.1694]); // Default HK view
-  const [zoomLevel, setZoomLevel] = useState(11);
-  const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
+  const [mapCenter, setMapCenter] = useState<[number, number] | null>(null);
+  const [zoom, setZoom] = useState(13); // Default zoom
 
-  const markerLayoutRef = useRef<MarkerLayout>({});
+  // State to hold the layout from MarkerLayer to pass to selection
+  const [currentLayout, setCurrentLayout] = useState<MarkerLayout>({});
 
-  // Filter out deleted photos for map display
-  const activePhotos = photos.filter(p => !p.isDeleted);
+  // Filter out deleted AND reference photos from the map
+  const activePhotos = useMemo(() => photos.filter(p => !p.isDeleted && !p.isReference), [photos]);
 
-  // Setup bounds tracking
-  const BoundsTracker = () => {
-    const map = useMap();
-    const updateBounds = () => {
-       const b = map.getBounds();
-       if (onBoundsChange) {
-         onBoundsChange({
-           north: b.getNorth(),
-           south: b.getSouth(),
-           east: b.getEast(),
-           west: b.getWest()
-         });
-       }
-    };
-    useMapEvents({
-      moveend: updateBounds,
-      zoomend: updateBounds
-    });
-    // Initial load
-    useEffect(() => {
-       updateBounds();
-    }, [map]);
-    return null;
-  };
-
-  // Update map center when a photo is selected
   useEffect(() => {
-    if (selectedPhotoId) {
-      const photo = activePhotos.find(p => p.id === selectedPhotoId);
-      if (photo && photo.coordinates) {
-        setMapCenter([photo.coordinates.latitude, photo.coordinates.longitude]);
-        setZoomLevel(15);
+    if (activePhotos.length > 0) {
+      if (selectedPhotoId) {
+        const photo = activePhotos.find(p => p.id === selectedPhotoId);
+        if (photo && photo.coordinates) {
+          setMapCenter([photo.coordinates.latitude, photo.coordinates.longitude]);
+          setZoom(18); // Close zoom on selection
+        }
+      } else if (!mapCenter) {
+         // Initial Center on first photo if map not centered
+         const first = activePhotos[0];
+         if (first.coordinates) {
+             setMapCenter([first.coordinates.latitude, first.coordinates.longitude]);
+         }
       }
-    } else if (activePhotos.length > 0) {
-      const last = activePhotos[activePhotos.length - 1];
-      if (last.coordinates && activePhotos.length === 1) { 
-         setMapCenter([last.coordinates.latitude, last.coordinates.longitude]);
-         setZoomLevel(13);
-      }
+    } else {
+       // Default Hong Kong
+       if (!mapCenter) setMapCenter([22.3193, 114.1694]);
     }
   }, [selectedPhotoId, activePhotos]);
 
-  const handleLocateUser = () => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const { latitude, longitude } = position.coords;
-          setUserLocation([latitude, longitude]);
-          setMapCenter([latitude, longitude]);
-          setZoomLevel(15);
-        },
-        () => {
-          alert("Could not retrieve your location.");
+  // Capture bounds move
+  const MapBoundsReporter = () => {
+    const map = useMapEvents({
+      moveend: () => {
+        const b = map.getBounds();
+        if (onBoundsChange) {
+            onBoundsChange({
+                north: b.getNorth(),
+                south: b.getSouth(),
+                east: b.getEast(),
+                west: b.getWest()
+            });
         }
-      );
-    }
+      }
+    });
+    return null;
   };
 
   return (
-    <div className="relative w-full h-full z-0" ref={containerRef}>
-       <MapContainer 
-        center={mapCenter} 
-        zoom={zoomLevel} 
-        scrollWheelZoom={true} 
-        zoomSnap={0}         // Allow smooth fractional zooming
-        zoomDelta={0.25}     // Smaller steps for zoom buttons/scroll
-        wheelPxPerZoomLevel={120} // Sensitivity adjustment for smoother feel
-        className="w-full h-full"
-        style={{ background: '#e5e7eb' }}
+    <div className="h-full w-full relative" ref={containerRef}>
+      <MapContainer
+        center={mapCenter || [22.3193, 114.1694]}
+        zoom={zoom}
+        style={{ height: '100%', width: '100%', zIndex: 0 }}
+        zoomSnap={0} // Smooth zoom
+        zoomDelta={0.5}
+        wheelPxPerZoomLevel={120}
       >
-        <BoundsTracker />
-        {/* Lands Department Base Map */}
+        {/* Lands Department Maps (Hong Kong) */}
         <TileLayer
-          attribution='Map data &copy; <a href="https://www.geodata.gov.hk/" target="_blank">Lands Department</a>'
+          attribution='&copy; <a href="https://www.map.gov.hk/gm/">Hong Kong SAR Government</a>'
           url="https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/basemap/wgs84/{z}/{x}/{y}.png"
-          maxZoom={19}
+          crossOrigin="anonymous" 
         />
-        {/* Lands Department English Labels */}
         <TileLayer
           url="https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/label/hk/en/wgs84/{z}/{x}/{y}.png"
-          maxZoom={19}
+          crossOrigin="anonymous"
         />
         
-        <MapController center={mapCenter} zoom={zoomLevel} selectedId={selectedPhotoId} />
-
-        {userLocation && (
-             <Marker position={userLocation} icon={new L.Icon({
-                 iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-grey.png',
-                 shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
-                 iconSize: [25, 41],
-                 iconAnchor: [12, 41],
-                 popupAnchor: [1, -34],
-                 shadowSize: [41, 41]
-             })}>
-                <Popup>You are here</Popup>
-            </Marker>
+        <MapController center={mapCenter} zoom={zoom} selectedId={selectedPhotoId} />
+        <MapBoundsReporter />
+        
+        {!isSelectionMode && (
+            <MarkerLayer 
+                photos={activePhotos} 
+                selectedPhotoId={selectedPhotoId} 
+                onSelectPhoto={onSelectPhoto}
+                onLayoutChange={setCurrentLayout}
+                showCircle={showCircle}
+                markerColor={markerColor}
+            />
         )}
-
-        <MarkerLayer 
-          photos={activePhotos} 
-          selectedPhotoId={selectedPhotoId} 
-          onSelectPhoto={onSelectPhoto} 
-          onLayoutChange={(l) => markerLayoutRef.current = l}
-          showCircle={showCircle}
-        />
         
-        <SelectionOverlay 
-          active={isSelectionMode} 
-          onComplete={(b, blob) => onSelectionComplete && onSelectionComplete(b, blob, markerLayoutRef.current)}
-          containerRef={containerRef}
-        />
-
+        {isSelectionMode && onSelectionComplete && (
+            <SelectionOverlay 
+                active={isSelectionMode} 
+                onComplete={(b, blob) => onSelectionComplete(b, blob, currentLayout)}
+                containerRef={containerRef as React.RefObject<HTMLDivElement>}
+            />
+        )}
       </MapContainer>
 
-      {/* Map Controls Container */}
-      <div className="absolute top-4 right-4 z-[400] flex flex-col gap-2">
-          {/* Locate Button */}
-          <button
-            onClick={handleLocateUser}
-            className="bg-white p-2.5 rounded-lg shadow-lg hover:bg-gray-50 text-gray-700 transition-colors border border-gray-200"
-            title="Show my location"
-          >
-            <LucideNavigation size={20} />
-          </button>
+      {/* Visual Controls (Toggle Circle, Color Picker) */}
+      {!isSelectionMode && (
+          <div className="absolute bottom-8 right-2 z-[400] flex flex-col gap-2">
+               {/* Color Picker */}
+               <div className="relative group">
+                   <button className="bg-white p-2 rounded shadow text-gray-700 hover:bg-gray-50 border border-gray-300">
+                       <LucidePalette size={20} style={{ color: markerColor }} />
+                   </button>
+                   <div className="absolute bottom-full right-0 mb-2 hidden group-hover:flex flex-col gap-1 bg-white p-2 rounded shadow-xl border border-gray-200">
+                       {['#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#6366F1', '#14B8A6'].map(c => (
+                           <button 
+                             key={c} 
+                             className="w-6 h-6 rounded-full border border-gray-200 hover:scale-110 transition-transform" 
+                             style={{ backgroundColor: c }}
+                             onClick={() => onColorChange && onColorChange(c)}
+                           />
+                       ))}
+                   </div>
+               </div>
 
-          {/* Toggle Circle Button */}
-          <button
-            onClick={onToggleCircle}
-            className="bg-white p-2.5 rounded-lg shadow-lg hover:bg-gray-50 text-gray-700 transition-colors border border-gray-200"
-            title={showCircle ? "Hide Circle Labels" : "Show Circle Labels"}
-          >
-            {showCircle ? <LucideCircle size={20} /> : <LucideCircleOff size={20} />}
-          </button>
-      </div>
-      
-      <style>{`
-        .custom-popup .leaflet-popup-content-wrapper {
-          border-radius: 12px;
-          overflow: hidden;
-          padding: 0;
-        }
-        .custom-popup .leaflet-popup-content {
-          margin: 12px;
-        }
-        .custom-directional-icon {
-          background: transparent;
-          border: none;
-        }
-        /* CSS class to hide markers during screenshot */
-        .hide-markers .leaflet-marker-pane,
-        .hide-markers .leaflet-popup-pane,
-        .hide-markers .leaflet-shadow-pane {
-            display: none !important;
-        }
-      `}</style>
+              <button 
+                  onClick={onToggleCircle}
+                  className="bg-white p-2 rounded shadow text-gray-700 hover:bg-gray-50 border border-gray-300"
+                  title={showCircle ? "Hide Circles" : "Show Circles"}
+              >
+                  {showCircle ? <LucideCircleOff size={20}/> : <LucideCircle size={20}/>}
+              </button>
+          </div>
+      )}
     </div>
   );
 };
